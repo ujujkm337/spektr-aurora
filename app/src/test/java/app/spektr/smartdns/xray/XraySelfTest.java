@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 
 import app.spektr.smartdns.xray.SeedVlessCatalog;
+import app.spektr.smartdns.xray.NodeSelector;
 import app.spektr.smartdns.xray.TrafficStatsParser;
 import app.spektr.smartdns.xray.VlessNode;
 import app.spektr.smartdns.xray.VlessUriParser;
@@ -112,6 +113,9 @@ public final class XraySelfTest {
         check(config.contains("regexp:.*\\\\.ru$") || config.contains("regexp:.*\\.ru$"), ".ru split-bypass present");
         check(config.contains("dns-out"), "dns-out present");
         check(!config.contains("geosite:") && !config.contains("geoip:"), "no .dat geo dependencies");
+        String probeConfig = XrayConfigBuilder.buildProbeConfig(seeds.get(0));
+        check(probeConfig.contains("\"dns\"") && probeConfig.contains("1.1.1.1/dns-query"),
+                "node probes use the same encrypted DNS set as the VPN");
 
         List<String> tags = XrayConfigBuilder.collectOutboundTags(config);
         Set<String> declared = new HashSet<>(XrayConfigBuilder.collectDeclaredOutboundTags(config));
@@ -196,7 +200,62 @@ public final class XraySelfTest {
         check(ladderCfg.contains("149.154.160.0/20") && ladderCfg.contains("91.108.56.0/22"),
                 "telegram DC CIDRs routed");
         check(ladderCfg.contains("domain:telegram.org"), "telegram domain routed");
+        check(ladderCfg.contains("domain:web.telegram.org"), "telegram web has explicit route");
+        check(ladderCfg.contains("domain:t.me"), "telegram links have explicit route");
         check(ladderCfg.contains("domain:youtube.com"), "youtube domain explicitly routed");
+        check(ladderCfg.contains("domain:gemini.google.com"), "Gemini has explicit route");
+        check(!opt.blockQuicEnabled, "QUIC is carried through the proxy by default, not blackholed");
+
+        // Service pools are intentionally distinct: a node that only answers
+        // gstatic must not be eligible for Telegram or Gemini.
+        XrayConfigBuilder.Options serviceOpt = new XrayConfigBuilder.Options();
+        serviceOpt.telegramAppNodes = java.util.Arrays.asList(ladder.get(0), ladder.get(1));
+        serviceOpt.telegramWebNodes = java.util.Arrays.asList(ladder.get(1), ladder.get(2));
+        serviceOpt.youtubeNodes = java.util.Arrays.asList(ladder.get(0), ladder.get(3));
+        serviceOpt.geminiNodes = java.util.Arrays.asList(ladder.get(0), ladder.get(1));
+        serviceOpt.chatgptNodes = java.util.Arrays.asList(ladder.get(0), ladder.get(2));
+        String serviceCfg = XrayConfigBuilder.build(ladder, serviceOpt);
+        check(serviceCfg.contains("\"balancerTag\":\"tg-app\""), "Telegram app has dedicated balancer");
+        check(serviceCfg.contains("\"balancerTag\":\"tg-web\""), "Telegram Web has dedicated balancer");
+        check(serviceCfg.contains("\"balancerTag\":\"youtube\""), "YouTube has dedicated balancer");
+        check(serviceCfg.contains("\"balancerTag\":\"gemini\""), "Gemini has dedicated balancer");
+        check(serviceCfg.contains("\"balancerTag\":\"chatgpt\""), "ChatGPT has dedicated balancer");
+        XrayConfigBuilder.Options singletonOpt = new XrayConfigBuilder.Options();
+        singletonOpt.telegramAppNodes = java.util.Collections.singletonList(ladder.get(0));
+        String singletonCfg = XrayConfigBuilder.build(ladder, singletonOpt);
+        check(singletonCfg.contains("\"balancerTag\":\"tg-app\""), "single-node service pool still balances");
+        check(singletonCfg.contains("\"fallbackTag\":\"auto\""), "service pool falls back to a healthy general node");
+        List<VlessNode> eightNodes = new java.util.ArrayList<VlessNode>(seeds.subList(0, 8));
+        XrayConfigBuilder.Options eightOpt = new XrayConfigBuilder.Options();
+        eightOpt.telegramAppNodes = java.util.Arrays.asList(eightNodes.get(6), eightNodes.get(7));
+        eightOpt.telegramWebNodes = java.util.Arrays.asList(eightNodes.get(4), eightNodes.get(5));
+        eightOpt.youtubeNodes = java.util.Arrays.asList(eightNodes.get(0), eightNodes.get(1));
+        eightOpt.geminiNodes = java.util.Arrays.asList(eightNodes.get(6), eightNodes.get(7));
+        eightOpt.chatgptNodes = java.util.Arrays.asList(eightNodes.get(0), eightNodes.get(7));
+        String eightCfg = XrayConfigBuilder.build(eightNodes, eightOpt);
+        check(eightCfg.contains("\"proxy-h\""), "service pools support eight proxy outbounds");
+
+        // NodeSelector must isolate endpoints even when a node passes gstatic.
+        List<VlessNode> syntheticCandidates = java.util.Arrays.asList(reality, xhttp, splithttp);
+        NodeSelector.setProber((cfg, url) -> {
+            boolean a = cfg.contains("node1.example.net");
+            boolean b = cfg.contains("node3.example.net");
+            boolean c = cfg.contains("example.com");
+            if (url.contains("gstatic")) return 20L;
+            if (url.contains("youtube")) return 30L;
+            if (url.contains("api.telegram.org")) return a ? 25L : -1L;
+            if (url.contains("web.telegram.org")) return b ? 25L : -1L;
+            if (url.contains("gemini.google.com")) return b ? 35L : -1L;
+            if (url.contains("chatgpt.com")) return c ? 35L : -1L;
+            return -1L;
+        });
+        NodeSelector.Selection simulated = NodeSelector.selectForServices(
+                syntheticCandidates, 8, 3000L, null);
+        NodeSelector.setProber(null);
+        check(simulated.telegramAppNodes.contains(reality), "selector isolates Telegram-app-good node");
+        check(simulated.telegramWebNodes.contains(xhttp), "selector isolates Telegram-web-good node");
+        check(simulated.geminiNodes.contains(xhttp), "selector isolates Gemini-good node");
+        check(simulated.chatgptNodes.contains(splithttp), "selector preserves ChatGPT-good node");
 
         // ---------- 5d. Tor outbound ----------
         XrayConfigBuilder.Options torOpt = new XrayConfigBuilder.Options();
@@ -227,9 +286,9 @@ public final class XraySelfTest {
                 validated++;
             }
             // Extra: ladder, tor, and every extra-protocol config
-            String[] extraNames = {"ladder-4nodes", "ladder-tor", "vmess", "hysteria2", "tuic", "wireguard"};
+            String[] extraNames = {"ladder-4nodes", "service-aware-ladder", "service-aware-singleton", "service-aware-ladder-8nodes", "probe-doh", "ladder-tor", "vmess", "hysteria2", "tuic", "wireguard"};
             String[] extraCfgs = {
-                    ladderCfg, torCfg,
+                    ladderCfg, serviceCfg, singletonCfg, eightCfg, probeConfig, torCfg,
                     vm != null && vm.isSupportedByXray() ? XrayConfigBuilder.build(vm, opt) : "{}",
                     "{}", // hysteria2 is sing-box only — Xray must never see it
                     "{}", // tuic is sing-box only

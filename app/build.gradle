@@ -10,8 +10,8 @@ android {
         applicationId = "app.spektr.smartdns"
         minSdk = 24
         targetSdk = 34
-        versionCode = 100
-        versionName = "1.0.0-Aurora"
+        versionCode = 301
+        versionName = "3.0.1-Aurora"
     }
 
     buildTypes {

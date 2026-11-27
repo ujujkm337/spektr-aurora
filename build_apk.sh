@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Спектр v3.0 — build: Xray-core + embedded Tor, arm64-v8a + armeabi-v7a.
+# Спектр v3.0.1 — service-aware routing, Xray-core + embedded Tor.
 set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-/home/user/SpektrVPN}"
@@ -10,9 +10,9 @@ SDK_ROOT="${SDK_ROOT:-/home/user/.cache/build-env/android-sdk}"
 BUILD_TOOLS="$SDK_ROOT/build-tools/34.0.0"
 ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
 WORK_DIR="${WORK_DIR:-/home/user/.cache/apk-build}"
-VERSION_CODE="300"
-VERSION_NAME="3.0.0-Aurora"
-OUT_APK="${OUT_APK:-/home/user/Spektr-Aurora-SmartVPN-v3.0.apk}"
+VERSION_CODE="301"
+VERSION_NAME="3.0.1-Aurora"
+OUT_APK="${OUT_APK:-/home/user/Spektr-Aurora-SmartVPN-v3.0.1.apk}"
 
 [ -x "$JAVA_HOME/bin/javac" ] || { echo "ERROR: run tools/setup_build_env.sh first"; exit 1; }
 
@@ -122,8 +122,8 @@ JAVA_HOME="$JAVA_HOME" PATH="$JAVA_HOME/bin:$PATH" "$BUILD_TOOLS/apksigner" sign
   --out "$OUT_APK" "$WORK_DIR/aligned.apk"
 
 echo "[9/9] verify"
-JAVA_HOME="$JAVA_HOME" PATH="$JAVA_HOME/bin:$PATH" "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK" | head -6
-"$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | head -3
+JAVA_HOME="$JAVA_HOME" PATH="$JAVA_HOME/bin:$PATH" "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK" | sed -n '1,6p'
+"$BUILD_TOOLS/aapt2" dump badging "$OUT_APK" | sed -n '1,3p'
 echo "--- contents ---"
 unzip -l "$OUT_APK" | grep -E "classes.*dex|lib/.*\.so"
 ls -lh "$OUT_APK"

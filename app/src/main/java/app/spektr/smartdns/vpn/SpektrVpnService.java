@@ -188,13 +188,21 @@ public final class SpektrVpnService extends VpnService {
                 }
             }
 
-            // Verify before trusting: a node that passes one probe can still be
-            // useless for YouTube/Telegram (observed live). Keeps <=8 s.
-            List<VlessNode> ladder = NodeSelector.selectWorking(candidates, 4, 9000L,
+            // Verify each important service independently. A node that passes
+            // only gstatic/YouTube must not be used for Telegram or Gemini.
+            NodeSelector.Selection selection = NodeSelector.selectForServices(candidates, 5, 12000L,
                     msg -> VpnStateBus.get().updateXrayStatus(
                             node.displayName(), -1L, 0L, 0L, 0,
-                            "Подбираю рабочие узлы… " + msg));
+                            "Проверяю сервисы и подбираю узлы… " + msg));
+            List<VlessNode> ladder = new java.util.ArrayList<VlessNode>(selection.ladder);
             if (ladder.isEmpty()) ladder.add(node);
+            opt.telegramAppNodes = selection.telegramAppNodes;
+            opt.telegramWebNodes = selection.telegramWebNodes;
+            opt.youtubeNodes = selection.youtubeNodes;
+            opt.geminiNodes = selection.geminiNodes;
+            opt.chatgptNodes = selection.chatgptNodes;
+            VpnStateBus.get().updateXrayStatus(node.displayName(), -1L, 0L, 0L, 0,
+                    "Сервисные пулы готовы: " + selection.summary());
 
             String configJson = XrayConfigBuilder.build(ladder, opt);
 

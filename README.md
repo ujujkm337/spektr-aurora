@@ -1,8 +1,22 @@
-# Спектр 2.0 (Aurora Borealis Edition) — Android VPN
+# Спектр Aurora — Android VPN
 
-**Готовый подписанный APK:** `/home/user/Spektr-Aurora-SmartVPN-v2.0.apk` (67 МБ, arm64-v8a + armeabi-v7a, подписи v2 + v3)
+**Последний патч:** v3.0.1 (`versionCode=301`), APK публикуется в GitHub Releases после проверки.
+
+**Сборка v3.0:** `/home/user/Spektr-Aurora-SmartVPN-v3.0.apk` (arm64-v8a + armeabi-v7a, подписи v2 + v3).
 
 ---
+
+## v3.0.1 — исправление по результатам проверки на устройстве
+
+После отчёта «ChatGPT работает, Telegram/YouTube/Gemini — нет» устранена слишком грубая проверка узлов:
+
+- отдельные живые проверки для Telegram API, Telegram Web (сюда же направлены `t.me`-ссылки), YouTube, Gemini и ChatGPT;
+- отдельные least-ping пулы на основе только прошедших соответствующую проверку узлов;
+- общий статус observatory gstatic больше не считается доказательством, что все сервисы доступны;
+- HTTPS-проверки кандидатов используют тот же DoH-набор, что и VPN;
+- UDP/443 (QUIC) теперь туннелируется по сервисному маршруту по умолчанию, а не молча отбрасывается.
+
+Локально конфиги проверены `xray run -test`; живая проверка через SOCKS подтвердила маршруты в лабораторной сети. **Исправление ещё требует подтверждения на вашем телефоне и операторе.**
 
 ## Что нового в 2.0
 
@@ -14,8 +28,8 @@
 | **Xray Full TUN** | Xray сам принимает `VpnService` fd через `xray.tun.fd` и забирает весь трафик в `tun` inbound |
 | **Авто-VLESS** | 8 CDN-лент ключей + встроенный пул из **22 проверенных вручную** узлов (JP/HK/SG/DE/NL/FI/CA/US/AE). Планировщик ранжирует их по задержке |
 | **REALITY + Vision** | `flow=xtls-rprx-vision`, `pbk`/`sid`/`spx`, XHTTP/splithttp, WS, gRPC, HTTPUpgrade, RAW/TCP |
-| **DPI-обход (TLS Fragment)** | Отдельный `freedom` outbound с `fragment: tlshello, 15-40, 4-10` для google/youtube/telegram |
-| **Anti-QUIC** | UDP:443 на YouTube/Googlevideo → `blackhole` (форсирует TCP, иначе рвётся видео на ТСПУ) |
+| **DPI-обход (TLS Fragment)** | `streamSettings.finalmask` фрагментирует ClientHello внутри прокси-туннеля; отдельного direct/freedom обхода нет |
+| **QUIC** | UDP:443 по умолчанию идёт через проверенный сервисный пул, не отбрасывается локально; TCP fallback остаётся клиенту |
 | **Tor-мост** | Локальные `127.0.0.1:10808` (SOCKS5) и `127.0.0.1:10809` (HTTP) — Orbot, Telegram-proxy, `.onion` |
 | **Split-Bypass РФ** | `.ru`, `.рф`, `.su`, Яндекс, VK, банки + 38 приложений на уровне `addDisallowedApplication` → 0 мс, напрямую |
 | **Telegram CIDR** | 8 диапазонов `149.154.160.0/20`, `91.108.0.0/16` и др. всегда через туннель |
@@ -47,25 +61,24 @@
 
 ---
 
-## Технические проверки (выполнены в этом билде)
+## Технические проверки
 
 ```
-=== SPEKTR v2.0 XRAY CORE SELF-TEST ===
-Checks: 137   Failures: 0
-[INFO] Safe country coverage: JP HK SG DE NL FI
-[INFO] Validated 22 configs with native `xray -test`
+=== SPEKTR XRAY CORE SELF-TEST ===
+Checks: 188   Failures: 0
+[INFO] 22 seed configs + singleton/4/8-node service-aware ladders + DoH probe config validated with native xray -test
 === XRAY SELF-TEST PASSED 100% ===
 ```
 
 - **Живой SOCKS5-мост через реальный JP-узел:** `HTTP 204`, 389 мс (`curl --socks5-hostname 127.0.0.1:10808 https://www.gstatic.com/generate_204`).
 - **Нативный `xray run -test`:** `Configuration OK` для всех 22 конфигов.
-- **APK:** `apksigner verify` → v2 + v3 = true; `aapt2 dump badging` → `versionCode=200`, `versionName=2.0.0-Aurora`, `minSdk=24`, `targetSdk=34`; в архиве `lib/arm64-v8a/libgojni.so` и `lib/armeabi-v7a/libgojni.so`.
+- **Последний APK:** ожидаемые метаданные v3.0.1 — `versionCode=301`, `versionName=3.0.1-Aurora`, `minSdk=24`, `targetSdk=34`; после сборки проверяются `apksigner` и ABI arm64-v8a/armeabi-v7a.
 
 ## Сборка
 
 ```bash
 cd /home/user/SpektrVPN
-./build_apk.sh          # → /home/user/Spektr-Aurora-SmartVPN-v2.0.apk
+./build_apk.sh          # → /home/user/Spektr-Aurora-SmartVPN-v3.0.1.apk
 ```
 
 Скрипт собирает всё в `/home/user/.cache/apk-build` (на большом диске, не в маленьком `/tmp`), декирует все зависимости одним проходом d8, пакует нативные `.so`, выравнивает zipalign и подписывает v1+v2+v3.
@@ -92,7 +105,7 @@ app/src/main/java/app/spektr/smartdns/
 ```
 
 ## Известные ограничения
-- Приложение всё ещё **не проверено на живом устройстве** (сборка и тесты шли на JVM/Linux-эмуляции API и нативной библиотеке Xray). Первый запуск стоит тестировать в поездке: включение занимает 3–9 с (хант ключей + deep-probe).
+- v3.0.1 пока **не подтверждён на вашем телефоне/операторе**. При подключении приложение отдельно проверяет сервисные домены; проверка может занять до 12 с. Не заявлять о полном исправлении до device verdict.
 - Если оператор блокирует сам REALITY-узел, Watchdog переключит на резерв, но при полном отвале всех 22 узлов останется Smart-DNS.
 - Виджет на Android 8+ добавляется через `requestPinAppWidget`; на старых лаунчерах — вручную через меню «Виджеты».
 
@@ -118,7 +131,7 @@ bash tools/setup_build_env.sh
 bash tools/build_libv2ray_jar.sh
 
 # 3. сборка APK
-bash build_apk.sh     # → Spektr-Aurora-SmartVPN-v3.0.apk
+bash build_apk.sh     # → Spektr-Aurora-SmartVPN-v3.0.1.apk
 ```
 
 Нужны `app/libs/*.jar` (okhttp, okio, kotlin-stdlib, libv2ray, tor-android,
@@ -128,16 +141,14 @@ jtorctl) — они не в git, качаются Step 1–2 либо из вк�
 keystore или дайте `build_apk.sh` сгенерировать новый — тогда обновления
 «поверх» официального APK не встанут, только чистая установка.
 
-## Что нового в 3.0
+## Что нового в 3.0.0
 
-* Telegram и YouTube идут через туннель, а не напрямую (главная причина
-  «мёртвого Telegram» в 2.0 — маршрут в `freedom`).
-* `NodeSelector`: узел допускается в конфиг только если прошёл ≥2 из 3
-  независимых проверок (Google / YouTube / Telegram). Отсекает узлы, которые
-  отвечают на `generate_204`, но молчат на остальном.
-* Критичные сервисы — на балансировщике `leastPing` с мониторингом 30 с,
-  а не на одном жёстко закреплённом узле.
-* Встроенный Tor (`libtor.so`, отдельный процесс `:tor`), трафик Tor идёт
-  через VLESS-туннель — поэтому `.onion` открывается там, где Tor заблокирован.
-* Откат в Smart-DNS больше не молчаливый: сначала перезапуск ядра, затем
-  откат с объяснением причины.
+* Telegram/YouTube/Gemini и ChatGPT маршрутизируются через Xray, RU-сайты — напрямую.
+* Встроенный Tor (`libtor.so`, отдельный процесс `:tor`), `.onion` через VPN.
+* Автовыбор узлов, Smart-DNS fallback и видимый статус подключения.
+
+## Сборка и проверки v3.0.1
+
+- `XraySelfTest`: 188 проверок, 0 ошибок; singleton/4/8-узловые service-aware и DoH probe-конфиги приняты нативным `xray run -test`.
+- В лабораторной сети HTTPS через новый сервисный роутинг повторён трижды: Telegram API/Web/`t.me`, YouTube, Gemini и ChatGPT отвечали.
+- На реальном телефоне/операторе результат пока должен подтвердить пользователь; это не заявляется как уже проверенное устройство.

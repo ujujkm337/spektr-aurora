@@ -15,9 +15,9 @@ import java.util.List;
  *        |
  *        +-- :53 DNS -------------------------- dns-out
  *        +-- *.ru / RU services --------------- direct      (0 ms split-bypass)
- *        +-- googlevideo UDP:443 -------------- block       (forces TCP, kills QUIC)
- *        +-- Telegram (domains + CIDRs) ------- proxy-b     (pinned failover node)
- *        +-- google/youtube/gemini/tg --------- proxy-a     (pinned failover node)
+ *        +-- Telegram app/web/links ------------ service-specific tested pools
+ *        +-- YouTube / Gemini / ChatGPT -------- separate tested leastPing pools
+ *        +-- QUIC/UDP:443 ---------------------- tunneled, not blackholed by default
  *        +-- everything else ------------------ balancer "auto" (leastPing)
  *
  *   THE BUG WE FIXED: v2.0 routed youtube/telegram into a *freedom* (direct)
@@ -70,12 +70,22 @@ public final class XrayConfigBuilder {
     public static final class Options {
         public boolean fragmentEnabled = true;
         public boolean ruBypassEnabled = true;
-        public boolean blockQuicEnabled = true;
+        // Do not blackhole QUIC on mobile. Service-specific routes proxy UDP/443;
+        // if a node cannot carry it, the client can still fall back to TCP.
+        public boolean blockQuicEnabled = false;
         public boolean sniffingEnabled = true;
         public boolean torEnabled = false;
         public int torSocksPort = 9050;
         public int socksPort = 10808;
         public int httpPort = 10809;
+        // Populated by NodeSelector on the device network. Each service gets
+        // only outbounds that passed its own live probe; null/empty preserves
+        // the generic leastPing route for test configs and manual callers.
+        public List<VlessNode> telegramAppNodes;
+        public List<VlessNode> telegramWebNodes;
+        public List<VlessNode> youtubeNodes;
+        public List<VlessNode> geminiNodes;
+        public List<VlessNode> chatgptNodes;
     }
 
     // ---------------------------------------------------------------------
@@ -119,8 +129,9 @@ public final class XrayConfigBuilder {
         }
         root.put("routing", buildRouting(nodes, opt));
 
-        // Built-in health observatory: Xray re-probes nodes every 60 s and the
-        // leastPing balancer steers new connections to the fastest healthy one.
+        // Built-in health observatory: Xray re-probes the selected outbounds
+        // every 30 s. Service-specific selectors further restrict each pool to
+        // candidates that passed the matching HTTPS probe before tunnel start.
         if (nodes.size() > 1) {
             root.put("observatory", buildObservatory(nodes));
         }
@@ -134,6 +145,10 @@ public final class XrayConfigBuilder {
         JSONArray outbounds = new JSONArray();
         outbounds.put(buildProxyOutbound(node, "proxy", false));
         root.put("outbounds", outbounds);
+        // Use the same encrypted resolver set as the live tunnel. The old
+        // probes relied on the carrier's system DNS, so a node could be
+        // declared healthy even though app DNS was failing (or vice versa).
+        root.put("dns", buildDns());
         return root.toString();
     }
 
@@ -215,7 +230,7 @@ public final class XrayConfigBuilder {
     private static JSONArray buildOutbounds(List<VlessNode> nodes, Options opt) throws Exception {
         JSONArray outbounds = new JSONArray();
 
-        int limit = Math.min(nodes.size(), 4);
+        int limit = Math.min(nodes.size(), 8);
         for (int i = 0; i < limit; i++) {
             String tag = proxyTag(i);
             outbounds.put(buildProxyOutbound(nodes.get(i), tag, opt.fragmentEnabled));
@@ -511,9 +526,9 @@ public final class XrayConfigBuilder {
                 .put("port", "53")
                 .put("outboundTag", secondaryTag));
 
-        // --- 4. YouTube QUIC kill: UDP:443 on Google video -> blackhole.
-        //        Without this YouTube silently stalls because TSPU drops QUIC
-        //        and the player keeps retrying it instead of falling back to TCP.
+        // --- 4. Optional legacy QUIC block. Disabled by default: modern apps
+        //        should first try UDP/443 through the proxy; if a node cannot
+        //        carry it, the client may still fall back to TCP.
         if (opt.blockQuicEnabled) {
             rules.put(new JSONObject()
                     .put("type", "field")
@@ -568,57 +583,89 @@ public final class XrayConfigBuilder {
                     .put("outboundTag", "direct"));
         }
 
-        // --- 7. TELEGRAM: fully through the tunnel.
-        //        Both domains AND the raw DC CIDRs (the app talks to DC IPs
-        //        directly, so a domain-only rule is useless for the app).
-        JSONArray tgDomains = new JSONArray()
-                .put("domain:telegram.org")
+        JSONArray balancers = new JSONArray();
+        if (hasSecondary) {
+            JSONArray allNodes = selectorForNodes(nodes, nodes);
+            balancers.put(new JSONObject()
+                    .put("tag", "auto")
+                    .put("selector", allNodes)
+                    .put("strategy", new JSONObject().put("type", "leastPing")));
+        }
+
+        // --- 7. TELEGRAM: app/DCs and Web/link hosts use separate tested pools.
+        // The app connects to raw Telegram DC IPs; the Web client and t.me
+        // host can have different reachability on the same mobile carrier.
+        JSONArray tgWebDomains = new JSONArray()
+                .put("domain:web.telegram.org")
                 .put("domain:t.me")
-                .put("domain:telegram.me")
+                .put("domain:telegram.me");
+        rules.put(serviceRouteRule(nodes, opt.telegramWebNodes, "tg-web", secondaryTag, balancers)
+                .put("network", "tcp,udp")
+                .put("domain", tgWebDomains));
+
+        JSONArray tgOtherDomains = new JSONArray()
+                .put("domain:telegram.org")
                 .put("domain:telegra.ph")
                 .put("domain:telesco.pe")
                 .put("domain:telegram-cdn.org")
                 .put("full:tdesktop.com")
                 .put("domain:tdesktop.com");
-        rules.put(routeRule(hasSecondary, secondaryTag)
+        rules.put(serviceRouteRule(nodes, opt.telegramAppNodes, "tg-app", secondaryTag, balancers)
                 .put("network", "tcp,udp")
-                .put("domain", tgDomains));
+                .put("domain", tgOtherDomains));
 
         JSONArray tgIps = new JSONArray();
         for (String cidr : TELEGRAM_CIDRS) tgIps.put(cidr);
-        rules.put(routeRule(hasSecondary, secondaryTag)
+        rules.put(serviceRouteRule(nodes, opt.telegramAppNodes, "tg-app", secondaryTag, balancers)
                 .put("network", "tcp,udp")
                 .put("ip", tgIps));
 
-        // --- 8. Google / YouTube / AI: pinned primary tunnel.
-        //        This is the rule that was MISSING in v2.0 (those domains were
-        //        sent to a direct "dpi-fragment" outbound and got blocked).
-        JSONArray googleDomains = new JSONArray()
-                .put("domain:google.com")
+        // --- 8. YouTube and Gemini/Google are deliberately separate. Xray's
+        // global gstatic probe is not evidence that either service works.
+        JSONArray youtubeDomains = new JSONArray()
                 .put("domain:googlevideo.com")
                 .put("domain:youtube.com")
                 .put("domain:youtu.be")
                 .put("domain:youtube-nocookie.com")
                 .put("domain:ytimg.com")
                 .put("domain:ggpht.com")
+                .put("domain:gvt1.com")
+                .put("domain:gvt2.com");
+        rules.put(serviceRouteRule(nodes, opt.youtubeNodes, "youtube", secondaryTag, balancers)
+                .put("network", "tcp,udp")
+                .put("domain", youtubeDomains));
+
+        JSONArray geminiDomains = new JSONArray()
+                .put("domain:google.com")
                 .put("domain:googleapis.com")
                 .put("domain:gstatic.com")
                 .put("domain:googleusercontent.com")
-                .put("domain:gvt1.com")
-                .put("domain:gvt2.com")
                 .put("domain:gemini.google.com")
-                .put("domain:aistudio.google.com")
+                .put("domain:bard.google.com")
+                .put("domain:aistudio.google.com");
+        rules.put(serviceRouteRule(nodes, opt.geminiNodes, "gemini", secondaryTag, balancers)
+                .put("network", "tcp,udp")
+                .put("domain", geminiDomains));
+
+        // Keep ChatGPT on a separately verified pool; when no service probe is
+        // available, fall back to the same generic leastPing pool as v3.0.
+        JSONArray chatgptDomains = new JSONArray()
                 .put("domain:openai.com")
                 .put("domain:chatgpt.com")
                 .put("domain:oaistatic.com")
-                .put("domain:oaiusercontent.com")
+                .put("domain:oaiusercontent.com");
+        rules.put(serviceRouteRule(nodes, opt.chatgptNodes, "chatgpt", secondaryTag, balancers)
+                .put("network", "tcp,udp")
+                .put("domain", chatgptDomains));
+
+        JSONArray otherAiDomains = new JSONArray()
                 .put("domain:anthropic.com")
                 .put("domain:claude.ai")
                 .put("domain:grok.com")
                 .put("domain:x.ai");
         rules.put(routeRule(hasSecondary, primaryTag)
                 .put("network", "tcp,udp")
-                .put("domain", googleDomains));
+                .put("domain", otherAiDomains));
 
         // --- 9. .onion -> embedded Tor (native, no Orbot needed).
         //        If Tor is disabled we still tunnel .onion through the proxy so
@@ -651,24 +698,13 @@ public final class XrayConfigBuilder {
         JSONObject routing = new JSONObject()
                 .put("domainStrategy", "IPIfNonMatch")
                 .put("rules", rules);
-
-        if (hasSecondary) {
-            JSONArray selector = new JSONArray();
-            for (int i = 0; i < Math.min(nodes.size(), 4); i++) selector.put(proxyTag(i));
-            JSONObject leastPing = new JSONObject().put("type", "leastPing");
-            JSONArray balancers = new JSONArray();
-            balancers.put(new JSONObject()
-                    .put("tag", "auto")
-                    .put("selector", selector)
-                    .put("strategy", leastPing));
-            routing.put("balancers", balancers);
-        }
+        if (balancers.length() > 0) routing.put("balancers", balancers);
         return routing;
     }
 
     private static JSONObject buildObservatory(List<VlessNode> nodes) throws Exception {
         JSONArray subjects = new JSONArray();
-        for (int i = 0; i < Math.min(nodes.size(), 4); i++) subjects.put(proxyTag(i));
+        for (int i = 0; i < Math.min(nodes.size(), 8); i++) subjects.put(proxyTag(i));
         return new JSONObject()
                 .put("subjectSelector", subjects)
                 .put("probeUrl", "https://www.gstatic.com/generate_204")
@@ -677,13 +713,9 @@ public final class XrayConfigBuilder {
     }
 
     /**
-     * Builds a rule that targets the leastPing balancer when a ladder exists,
-     * or a specific outbound for single-node setups.
-     *
-     * WHY: pinning a critical service (Telegram, YouTube) to one node made it
-     * die whenever that node hiccupped, while everything else kept working —
-     * exactly the "Telegram is dead but Gemini works" symptom. The balancer
-     * uses observatory health data and moves traffic off dead nodes.
+     * Generic best-effort route used when no service-specific probe result is
+     * available. Critical services use serviceRouteRule() above; that helper
+     * restricts the balancer to nodes verified for that service.
      */
     private static JSONObject routeRule(boolean useBalancer, String fallbackTag) throws Exception {
         JSONObject r = new JSONObject().put("type", "field");
@@ -693,6 +725,64 @@ public final class XrayConfigBuilder {
             r.put("outboundTag", fallbackTag);
         }
         return r;
+    }
+
+    /** Maps a tested subset back to the proxy-a..proxy-h tags in the config. */
+    private static JSONArray selectorForNodes(List<VlessNode> allNodes,
+                                              List<VlessNode> selectedNodes) throws Exception {
+        JSONArray tags = new JSONArray();
+        if (allNodes == null || selectedNodes == null) return tags;
+        for (int i = 0; i < Math.min(allNodes.size(), 8); i++) {
+            String key = allNodes.get(i).shortIdKey();
+            for (VlessNode selected : selectedNodes) {
+                if (selected != null && key.equals(selected.shortIdKey())) {
+                    tags.put(proxyTag(i));
+                    break;
+                }
+            }
+        }
+        return tags;
+    }
+
+    /**
+     * Uses a balancer containing only nodes verified for this service. If no
+     * node passed that probe, keep a best-effort route through the generic pool.
+     */
+    private static JSONObject serviceRouteRule(List<VlessNode> allNodes,
+                                               List<VlessNode> selectedNodes,
+                                               String serviceBalancerTag,
+                                               String fallbackTag,
+                                               JSONArray balancers) throws Exception {
+        JSONArray selector = selectorForNodes(allNodes, selectedNodes);
+        if (selector.length() == 0) {
+            return routeRule(allNodes != null && allNodes.size() > 1, fallbackTag);
+        }
+
+        JSONObject rule = new JSONObject().put("type", "field");
+        if (allNodes != null && allNodes.size() > 1) {
+            rule.put("balancerTag", serviceBalancerTag);
+            if (!hasBalancer(balancers, serviceBalancerTag)) {
+                balancers.put(new JSONObject()
+                        .put("tag", serviceBalancerTag)
+                        .put("selector", selector)
+                        // If every service-qualified node dies, fall back to
+                        // any healthy tunnel rather than pinning to one tag.
+                        .put("fallbackTag", "auto")
+                        .put("strategy", new JSONObject().put("type", "leastPing")));
+            }
+        } else {
+            rule.put("outboundTag", selector.getString(0));
+        }
+        return rule;
+    }
+
+    private static boolean hasBalancer(JSONArray balancers, String tag) throws Exception {
+        if (balancers == null) return false;
+        for (int i = 0; i < balancers.length(); i++) {
+            JSONObject b = balancers.getJSONObject(i);
+            if (tag.equals(b.optString("tag", ""))) return true;
+        }
+        return false;
     }
 
     /** Helper: a field rule that is already scoped to the two inbounds. */
