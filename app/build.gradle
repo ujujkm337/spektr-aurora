@@ -1,0 +1,32 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "app.spektr.smartdns"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "app.spektr.smartdns"
+        minSdk = 24
+        targetSdk = 34
+        versionCode = 100
+        versionName = "1.0.0-Aurora"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        encoding = "UTF-8"
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation(fileTree(dir: "libs", include: ["*.jar"]))
+}

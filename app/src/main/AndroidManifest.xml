@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.spektr.smartdns"
+    android:versionCode="300"
+    android:versionName="3.0.0-Aurora">
+
+    <uses-sdk
+        android:minSdkVersion="24"
+        android:targetSdkVersion="34" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <queries>
+        <package android:name="ru.sberbankmobile" />
+        <package android:name="ru.sberbank.sberbankid" />
+        <package android:name="com.idamob.tinkoff.android" />
+        <package android:name="ru.tinkoff.investing" />
+        <package android:name="ru.tbank.android" />
+        <package android:name="ru.alfabank.mobile.android" />
+        <package android:name="ru.vtb24.mobilebanking.android" />
+        <package android:name="ru.raiffeisennews" />
+        <package android:name="ru.gazprombank.android.mobilebank.app" />
+        <package android:name="ru.sovcombank.halva.v1" />
+        <package android:name="ru.rshb.dbo" />
+        <package android:name="logo.com.mbanking" />
+        <package android:name="com.openbank" />
+        <package android:name="ru.mts.money" />
+        <package android:name="ru.yoo.money" />
+        <package android:name="ru.nspk.sbpay" />
+        <package android:name="ru.nspk.mirpay" />
+        <package android:name="ru.rostel" />
+        <package android:name="ru.gosuslugi.pos" />
+        <package android:name="ru.gosuslugi.goskey" />
+        <package android:name="com.gnivts.selfemployed" />
+        <package android:name="ru.nalog.lkfl" />
+        <package android:name="ru.mos.app" />
+        <package android:name="ru.ozon.app.android" />
+        <package android:name="com.wildberries.ru" />
+        <package android:name="com.avito.android" />
+        <package android:name="ru.yandex.taxi" />
+        <package android:name="ru.yandex.yandexmaps" />
+        <package android:name="ru.yandex.yandexnavi" />
+        <package android:name="ru.beru.android" />
+        <package android:name="com.vkontakte.android" />
+        <package android:name="ru.oneme.app" />
+        <package android:name="ru.pochta.android" />
+        <package android:name="ru.rzd.pass" />
+        <package android:name="com.megafon.mlk" />
+        <package android:name="ru.mts.mymts" />
+        <package android:name="ru.beeline.services" />
+        <package android:name="ru.tele2.mytele2" />
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".vpn.SpektrVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="smart_dns_parallel_vpn" />
+        </service>
+
+        <service
+            android:name=".vpn.SpektrTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_spektr"
+            android:label="Спектр VPN"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Embedded Tor (org.torproject.jni). Runs in-process, so it inherits
+             our VPN protection: Tor bootstraps THROUGH the Xray tunnel. -->
+        <!-- Embedded Tor. Runs in a SEPARATE process on purpose:
+             (a) org.torproject.jni.TorService never calls startForeground(),
+                 so starting it inside our FGS process would be killed and could
+                 take the whole VPN down with it;
+             (b) our VpnService builder calls addDisallowedApplication(self), so
+                 this second process is NOT inside the tun — it reaches the
+                 network directly. That is exactly what we want: it connects to
+                 Xray's SOCKS port 127.0.0.1:10808, which is protected.
+             BYPASS_APP_COMPAT_CHANGE supplies the legacy background-start
+             exemption this library expects. -->
+        <service
+            android:name="org.torproject.jni.TorService"
+            android:exported="false"
+            android:process=":tor"
+            android:directBootAware="false" />
+
+        <receiver
+            android:name=".vpn.SpektrWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spektr_widget_info" />
+        </receiver>
+
+    </application>
+
+</manifest>

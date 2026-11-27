@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Спектр</string>
+    <string name="widget_description">Спектр VPN: Супер-режим (Xray + DPI + Авто-VLESS) и Smart-DNS в один тап</string>
+    <string name="vpn_tile_label">Спектр VPN</string>
+    <string name="super_mode_title">Супер-режим</string>
+</resources>

@@ -1,0 +1,25 @@
+# ---- секреты и подпись: НИКОГДА в репозиторий ----
+spektr-release.jks
+
+# Живые VLESS-ключи. Публикация = блокировка в течение нескольких дней.
+# Шаблон SeedVlessPrivate.java.example — наоборот, коммитится.
+app/src/main/java/app/spektr/smartdns/xray/SeedVlessPrivate.java
+*.jks
+*.keystore
+local.properties
+
+# ---- бинари и зависимости (место в Releases, не в git) ----
+app/libs/*.jar
+app/libs/*.tar.gz
+app/libs/*.aar
+build/
+*.apk
+*.aab
+*.dex
+*.class
+
+# ---- разное ----
+.gradle/
+.idea/
+*.iml
+.DS_Store

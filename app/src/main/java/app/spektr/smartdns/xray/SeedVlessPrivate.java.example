@@ -1,0 +1,21 @@
+package app.spektr.smartdns.xray;
+
+/**
+ * TEMPLATE for the private seed pool.
+ *
+ * Copy this file to SeedVlessPrivate.java and paste real, working URIs.
+ * The real file is git-ignored on purpose: publishing live keys gets them
+ * killed within days, which is why a public build ships zero seeds and relies
+ * on runtime harvesting instead.
+ *
+ * Supported: vless:// (reality/ws/grpc/h2), vmess://, trojan://,
+ *            ss://, wireguard://
+ */
+final class SeedVlessPrivate {
+
+    private SeedVlessPrivate() {}
+
+    static final String[] SEED_URIS = {
+            // "vless://UUID@HOST:443?security=reality&flow=xtls-rprx-vision&sni=...&pbk=...&sid=...#NAME",
+    };
+}
