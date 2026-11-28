@@ -52,7 +52,11 @@ public final class NodeSelector {
     private static final String[] CHECK_URLS = {
             "https://www.gstatic.com/generate_204", // Xray observatory health anchor
             "https://www.youtube.com/generate_204",
-            "https://api.telegram.org/",
+            // Proxy-node precheck only: Telegram's Android app uses raw DC IPs,
+            // not this website. MeasureOutboundDelay accepts only HTTP 200/204;
+            // api.telegram.org/ redirects (302), so use telegram.org (200).
+            // Live diagnostics separately test several Telegram DC TCP routes.
+            "https://telegram.org/",
             "https://web.telegram.org/",
             "https://gemini.google.com/",
             "https://chatgpt.com/"                 // control: preserve the working service
@@ -86,8 +90,8 @@ public final class NodeSelector {
         }
 
         public String summary() {
-            return "узлы: TG-приложение " + telegramAppNodes.size()
-                    + ", TG-веб/ссылки " + telegramWebNodes.size()
+            return "TG-DC кандидаты " + telegramAppNodes.size()
+                    + " (предпроверка telegram.org), TG-веб/ссылки " + telegramWebNodes.size()
                     + ", YouTube " + youtubeNodes.size()
                     + ", Gemini " + geminiNodes.size()
                     + ", ChatGPT " + chatgptNodes.size();
@@ -164,7 +168,7 @@ public final class NodeSelector {
                         checked.add(new Scored(n, delays, passed, worst));
                         if (progress != null) {
                             progress.onProgress("проверен " + n.displayName()
-                                    + " · TG-app " + yesNo(delays[CHECK_TELEGRAM_APP])
+                                    + " · TG-origin " + yesNo(delays[CHECK_TELEGRAM_APP])
                                     + ", TG-web " + yesNo(delays[CHECK_TELEGRAM_WEB])
                                     + ", YouTube " + yesNo(delays[CHECK_YOUTUBE])
                                     + ", Gemini " + yesNo(delays[CHECK_GEMINI])

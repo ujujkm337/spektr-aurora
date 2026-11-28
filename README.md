@@ -1,8 +1,22 @@
 # Спектр Aurora — Android VPN
 
-**Последний патч:** v3.0.1 (`versionCode=301`), APK публикуется в GitHub Releases после проверки.
+**Последний кандидат:** v3.0.2 (`versionCode=302`). APK ещё требует проверки на телефоне и российском операторе; это не подтверждённый фикс.
 
 **Сборка v3.0:** `/home/user/Spektr-Aurora-SmartVPN-v3.0.apk` (arm64-v8a + armeabi-v7a, подписи v2 + v3).
+
+---
+
+## v3.0.2 — кандидат для повторной проверки в России
+
+Последний отчёт пользователя: Gemini открывается только вне Super-mode; YouTube и Telegram не работают на опробованных конфигурациях. Пользователь сообщает, что CommonNet Work стабилен для ИИ. Это подсказывает отдельную проверку Xray DNS в Super-mode, но не доказывает причину.
+
+- Super-mode теперь отправляет **только конкретные Gemini/AI-хосты** в CommonNet DoH (`dns.commonnet.work`), с локальным bootstrap IP; Android Private DNS/DoT не считается автоматически доступным внутри Xray. Остальные домены остаются на Cloudflare/Google DoH.
+- Убраны широкие правила `googleapis.com`, `gstatic.com` и `googleusercontent.com` из Gemini-маршрута. Явные YouTube API-хосты (`youtubei.googleapis.com`, `youtube.googleapis.com`, `youtubeembeddedplayer.googleapis.com`) направляются в YouTube-пул, а не в Gemini-пул.
+- Telegram precheck использует `telegram.org` (HTTP 200), а не корень `api.telegram.org` (редирект 302, который нативный delay-probe считал неуспехом). Это только HTTPS-origin precheck, не проверка MTProto.
+- Кнопка диагностики в Super-mode проверяет через Xray SOCKS: Telegram DC TCP/443, Telegram Web/ссылки, YouTube TCP fallback/API/CDN TLS, Gemini/API, ChatGPT и RU direct (Яндекс/Госуслуги); отчёт можно скопировать. TCP/TLS-ответ не равен входу в аккаунт, воспроизведению видео или успешной сессии Telegram.
+- Сервисы остаются на балансируемых пулах; единичный узел не закрепляется.
+
+**Проверено только локально:** 196 самопроверок без ошибок и 30 конфигураций приняты нативным Xray. Это не проверка на российской SIM/сети. Не считать v3.0.2 исправленным до проверки на телефоне.
 
 ---
 
@@ -64,21 +78,22 @@
 ## Технические проверки
 
 ```
-=== SPEKTR XRAY CORE SELF-TEST ===
-Checks: 188   Failures: 0
-[INFO] 22 seed configs + singleton/4/8-node service-aware ladders + DoH probe config validated with native xray -test
+=== SPEKTR v3.0.2 XRAY CORE SELF-TEST ===
+Checks: 196   Failures: 0
+[INFO] Validated 30 configs with native xray -test
 === XRAY SELF-TEST PASSED 100% ===
 ```
 
 - **Живой SOCKS5-мост через реальный JP-узел:** `HTTP 204`, 389 мс (`curl --socks5-hostname 127.0.0.1:10808 https://www.gstatic.com/generate_204`).
-- **Нативный `xray run -test`:** `Configuration OK` для всех 22 конфигов.
-- **Последний APK:** ожидаемые метаданные v3.0.1 — `versionCode=301`, `versionName=3.0.1-Aurora`, `minSdk=24`, `targetSdk=34`; после сборки проверяются `apksigner` и ABI arm64-v8a/armeabi-v7a.
+- **Нативный `xray run -test`:** приняты 30 конфигураций (22 seed + ladder/service-aware/DoH/Tor/доп. протоколы).
+- **APK:** собран и проверен `apksigner` (v2/v3) и `zipalign`; versionCode=302, `versionName=3.0.2-Aurora`, `minSdk=24`, `targetSdk=34`; ABI arm64-v8a/armeabi-v7a.
+- **SHA-256:** `2eb75d59e8268333fe33a3a4e88882cab8f3cd91c6623fdf2a28db509af948cf`; сертификат подписи совпадает с v3.0.1, поэтому обновление совместимо по подписи.
 
 ## Сборка
 
 ```bash
 cd /home/user/SpektrVPN
-./build_apk.sh          # → /home/user/Spektr-Aurora-SmartVPN-v3.0.1.apk
+./build_apk.sh          # → /home/user/Spektr-Aurora-SmartVPN-v3.0.2.apk
 ```
 
 Скрипт собирает всё в `/home/user/.cache/apk-build` (на большом диске, не в маленьком `/tmp`), декирует все зависимости одним проходом d8, пакует нативные `.so`, выравнивает zipalign и подписывает v1+v2+v3.
@@ -98,6 +113,7 @@ app/src/main/java/app/spektr/smartdns/
     ├── SeedVlessCatalog               22 проверенных узла
     ├── VlessKeyHarvester              8 CDN-лент + нативный deep-probe → Top-5 пул
     ├── XrayConfigBuilder              генератор Xray v26 JSON (tun/SOCKS/HTTP/fragment/split)
+    ├── XrayTunnelDiagnostics          TCP/TLS проверки через Xray SOCKS + копируемый отчёт
     ├── XrayEngine                     обёртка libv2ray (всё вне Main-треда)
     ├── XrayHealthChecker              SOCKS5-handshake проверка моста + откат
     ├── TrafficStatsParser             разбор строки статистики
@@ -105,7 +121,7 @@ app/src/main/java/app/spektr/smartdns/
 ```
 
 ## Известные ограничения
-- v3.0.1 пока **не подтверждён на вашем телефоне/операторе**. При подключении приложение отдельно проверяет сервисные домены; проверка может занять до 12 с. Не заявлять о полном исправлении до device verdict.
+- v3.0.2 — **кандидат, не подтверждённый на вашем телефоне/операторе**. Подбор узлов занимает до 12 с; Xray-SOCKS диагностика — до 15 с. Её TLS/TCP-проверки не заменяют запуск приложений и проверку Android TUN/QUIC. Не заявлять о полном исправлении до device verdict.
 - Если оператор блокирует сам REALITY-узел, Watchdog переключит на резерв, но при полном отвале всех 22 узлов останется Smart-DNS.
 - Виджет на Android 8+ добавляется через `requestPinAppWidget`; на старых лаунчерах — вручную через меню «Виджеты».
 
@@ -131,7 +147,7 @@ bash tools/setup_build_env.sh
 bash tools/build_libv2ray_jar.sh
 
 # 3. сборка APK
-bash build_apk.sh     # → Spektr-Aurora-SmartVPN-v3.0.1.apk
+bash build_apk.sh     # → Spektr-Aurora-SmartVPN-v3.0.2.apk
 ```
 
 Нужны `app/libs/*.jar` (okhttp, okio, kotlin-stdlib, libv2ray, tor-android,
@@ -147,8 +163,14 @@ keystore или дайте `build_apk.sh` сгенерировать новый 
 * Встроенный Tor (`libtor.so`, отдельный процесс `:tor`), `.onion` через VPN.
 * Автовыбор узлов, Smart-DNS fallback и видимый статус подключения.
 
-## Сборка и проверки v3.0.1
+## Сборка и проверки v3.0.1 (исторический результат)
 
 - `XraySelfTest`: 188 проверок, 0 ошибок; singleton/4/8-узловые service-aware и DoH probe-конфиги приняты нативным `xray run -test`.
 - В лабораторной сети HTTPS через новый сервисный роутинг повторён трижды: Telegram API/Web/`t.me`, YouTube, Gemini и ChatGPT отвечали.
 - На реальном телефоне/операторе результат пока должен подтвердить пользователь; это не заявляется как уже проверенное устройство.
+
+## Сборка и проверки v3.0.2-кандидата
+
+- `XraySelfTest`: 196 проверок, 0 ошибок; 30 конфигураций приняты нативным `xray run -test`.
+- Добавлены точечный CommonNet DoH для AI, раздельные YouTube API/Gemini маршруты и копируемая Xray-SOCKS диагностика.
+- **Не проверено:** поведение в Super-mode на телефоне пользователя и конкретном российском операторе.

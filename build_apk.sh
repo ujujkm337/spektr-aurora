@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Спектр v3.0.1 — service-aware routing, Xray-core + embedded Tor.
+# Спектр v3.0.2 — CommonNet-aware DNS, separated Google service routes + Xray diagnostics.
 set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-/home/user/SpektrVPN}"
@@ -10,9 +10,9 @@ SDK_ROOT="${SDK_ROOT:-/home/user/.cache/build-env/android-sdk}"
 BUILD_TOOLS="$SDK_ROOT/build-tools/34.0.0"
 ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
 WORK_DIR="${WORK_DIR:-/home/user/.cache/apk-build}"
-VERSION_CODE="301"
-VERSION_NAME="3.0.1-Aurora"
-OUT_APK="${OUT_APK:-/home/user/Spektr-Aurora-SmartVPN-v3.0.1.apk}"
+VERSION_CODE="302"
+VERSION_NAME="3.0.2-Aurora"
+OUT_APK="${OUT_APK:-/home/user/Spektr-Aurora-SmartVPN-v3.0.2.apk}"
 
 [ -x "$JAVA_HOME/bin/javac" ] || { echo "ERROR: run tools/setup_build_env.sh first"; exit 1; }
 

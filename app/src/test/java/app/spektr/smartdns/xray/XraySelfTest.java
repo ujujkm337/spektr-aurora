@@ -27,7 +27,7 @@ public final class XraySelfTest {
     private static int fails = 0;
 
     public static void main(String[] args) throws Exception {
-        System.out.println("=== SPEKTR v2.0 XRAY CORE SELF-TEST ===");
+        System.out.println("=== SPEKTR v3.0.2 XRAY CORE SELF-TEST ===");
 
         // ---------- 1. SNI sanitizer ----------
         check(VlessUriParser.isSniSafe("www.microsoft.com"), "SNI microsoft allowed");
@@ -112,6 +112,15 @@ public final class XraySelfTest {
         check(config.contains(".onion"), ".onion routing present");
         check(config.contains("regexp:.*\\\\.ru$") || config.contains("regexp:.*\\.ru$"), ".ru split-bypass present");
         check(config.contains("dns-out"), "dns-out present");
+        check(config.contains("https://dns.commonnet.work/dns-query"),
+                "Super-mode has CommonNet DoH candidate for Gemini-specific DNS");
+        check(config.contains("80.85.156.84"), "CommonNet DoH has static bootstrap to avoid DNS loop");
+        check(config.contains("domain:robinfrontend-pa.googleapis.com"),
+                "Gemini app backend is explicitly covered");
+        check(!config.contains("\"domain:googleapis.com\"")
+                        && !config.contains("\"domain:gstatic.com\"")
+                        && !config.contains("\"domain:googleusercontent.com\""),
+                "Gemini DNS/routing does not capture shared Google suffixes");
         check(!config.contains("geosite:") && !config.contains("geoip:"), "no .dat geo dependencies");
         String probeConfig = XrayConfigBuilder.buildProbeConfig(seeds.get(0));
         check(probeConfig.contains("\"dns\"") && probeConfig.contains("1.1.1.1/dns-query"),
@@ -203,7 +212,11 @@ public final class XraySelfTest {
         check(ladderCfg.contains("domain:web.telegram.org"), "telegram web has explicit route");
         check(ladderCfg.contains("domain:t.me"), "telegram links have explicit route");
         check(ladderCfg.contains("domain:youtube.com"), "youtube domain explicitly routed");
+        check(ladderCfg.contains("domain:youtubei.googleapis.com"), "YouTube Android API avoids Gemini catch-all");
+        check(ladderCfg.contains("domain:youtubeembeddedplayer.googleapis.com"), "YouTube embed API route is explicit");
         check(ladderCfg.contains("domain:gemini.google.com"), "Gemini has explicit route");
+        check(ladderCfg.contains("domain:robinfrontend-pa.googleapis.com"), "Gemini backend route is explicit");
+        check(!ladderCfg.contains("\"domain:googleapis.com\""), "no broad Google APIs rule can steal YouTube API");
         check(!opt.blockQuicEnabled, "QUIC is carried through the proxy by default, not blackholed");
 
         // Service pools are intentionally distinct: a node that only answers
@@ -243,7 +256,7 @@ public final class XraySelfTest {
             boolean c = cfg.contains("example.com");
             if (url.contains("gstatic")) return 20L;
             if (url.contains("youtube")) return 30L;
-            if (url.contains("api.telegram.org")) return a ? 25L : -1L;
+            if (url.contains("telegram.org") && !url.contains("web.telegram.org")) return a ? 25L : -1L;
             if (url.contains("web.telegram.org")) return b ? 25L : -1L;
             if (url.contains("gemini.google.com")) return b ? 35L : -1L;
             if (url.contains("chatgpt.com")) return c ? 35L : -1L;
@@ -270,6 +283,7 @@ public final class XraySelfTest {
         String xrayBin = System.getenv("XRAY_BIN");
         if (xrayBin != null && new File(xrayBin).canExecute()) {
             int validated = 0;
+            int nativeConfigsValidated = 0;
             File tmpDir = new File(System.getProperty("java.io.tmpdir"), "spektr-xray-selftest");
             tmpDir.mkdirs();
             for (VlessNode n : seeds) {
@@ -283,6 +297,7 @@ public final class XraySelfTest {
                 int code = p.waitFor();
                 check(code == 0 && !out.contains("failed"), "xray run -test: " + n.displayName()
                         + (code == 0 ? "" : " -> " + out.trim()));
+                if (code == 0 && !out.contains("failed")) nativeConfigsValidated++;
                 validated++;
             }
             // Extra: ladder, tor, and every extra-protocol config
@@ -306,8 +321,9 @@ public final class XraySelfTest {
                 int code = p.waitFor();
                 check(code == 0, "xray run -test [" + extraNames[k] + "]"
                         + (code == 0 ? "" : " -> " + out.trim()));
+                if (code == 0) nativeConfigsValidated++;
             }
-            System.out.println("[INFO] Validated " + validated + " configs with native xray -test");
+            System.out.println("[INFO] Validated " + nativeConfigsValidated + " configs with native xray -test");
         } else {
             System.out.println("[INFO] XRAY_BIN not set — skipping native xray -test validation");
         }

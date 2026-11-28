@@ -2,6 +2,8 @@ package app.spektr.smartdns.ui;
 
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -37,8 +39,12 @@ import app.spektr.smartdns.vpn.PrefsManager;
 import app.spektr.smartdns.vpn.SpektrVpnService;
 import app.spektr.smartdns.vpn.VpnStateBus;
 import app.spektr.smartdns.xray.SeedVlessCatalog;
+import app.spektr.smartdns.xray.VlessNode;
+import app.spektr.smartdns.xray.XrayEngine;
+import app.spektr.smartdns.xray.XrayTunnelDiagnostics;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -233,7 +239,7 @@ public final class ControlCenterDialog extends Dialog implements VpnStateBus.Lis
 
         // 1-Click Live Service Diagnostic Button
         diagBtn = new TextView(ctx);
-        diagBtn.setText(runningDiag ? "Идёт живая проверка сервисов..." : "⚡ Проверить ИИ, YouTube, TG, Spotify и Игры");
+        diagBtn.setText(runningDiag ? "Идёт живая проверка сервисов..." : "⚡ Проверить сервисы через Xray / Smart-DNS");
         diagBtn.setGravity(Gravity.CENTER);
         diagBtn.setTextColor(0xFFFFFFFF);
         diagBtn.setTextSize(13.5f);
@@ -286,25 +292,95 @@ public final class ControlCenterDialog extends Dialog implements VpnStateBus.Lis
         return col;
     }
 
+    private static final class DiagnosticLine {
+        final boolean ok;
+        final String service;
+        final String detail;
+        DiagnosticLine(boolean ok, String service, String detail) {
+            this.ok = ok;
+            this.service = service;
+            this.detail = detail;
+        }
+    }
+
+    /**
+     * If Xray is running, probe through its real local SOCKS inbound. Otherwise
+     * keep the Smart-DNS DNS-resolution check, and label it honestly as DNS-only.
+     */
     private void runServiceDiagnostics(SmartParallelRouter router) {
         if (runningDiag) return;
+        final boolean xrayMode = XrayEngine.get().isRunning();
         runningDiag = true;
         if (diagBtn != null) {
-            diagBtn.setText("⏳ Проверяем Gemini, GPT, Claude, Grok, YouTube...");
+            diagBtn.setText(xrayMode
+                    ? "⏳ Проверяем через активный Xray-туннель..."
+                    : "⏳ Проверяем DNS-маршруты Smart-DNS...");
         }
-        if (diagResultsBox != null) {
-            diagResultsBox.removeAllViews();
-        }
+        if (diagResultsBox != null) diagResultsBox.removeAllViews();
+
         new Thread(() -> {
-            List<SmartParallelRouter.ServiceCheckResult> results = router.runFullServiceDiagnostics();
+            List<DiagnosticLine> results = new ArrayList<DiagnosticLine>();
+            String modeNote;
+            if (xrayMode) {
+                VlessNode active = XrayEngine.get().getActiveNode();
+                modeNote = "Super-mode: Xray SOCKS bridge (тот же DNS/таблица маршрутов/пулы узлов), не трафик приложения через Android TUN. "
+                        + "Telegram = только TCP к DC/443 (без MTProto/входа); YouTube API/CDN = TLS-проверки (без видео/QUIC)."
+                        + (active != null ? " Узел ядра: " + active.displayName() + "." : "");
+                try {
+                    for (XrayTunnelDiagnostics.Result r : XrayTunnelDiagnostics.run()) {
+                        String service = r.service + " (" + r.host + ")";
+                        String detail = (r.httpStatus > 0 ? "HTTP " + r.httpStatus + " · " : "")
+                                + r.elapsedMs + " мс · " + r.detail;
+                        results.add(new DiagnosticLine(r.ok, service, detail));
+                    }
+                } catch (Throwable t) {
+                    results.add(new DiagnosticLine(false, "Xray diagnostics", t.getClass().getSimpleName()
+                            + (t.getMessage() != null ? ": " + t.getMessage() : "")));
+                }
+            } else {
+                modeNote = "Smart-DNS: проверяется только ответ DNS-сервера, не HTTPS и не работа приложений. "
+                        + "С включённым Super-mode эта кнопка проверяет TCP/TLS через Xray SOCKS.";
+                try {
+                    SmartParallelRouter active = router != null ? router
+                            : VpnStateBus.get().ensurePreviewOrActiveRouter(ctx);
+                    if (active == null) {
+                        results.add(new DiagnosticLine(false, "Smart-DNS", "маршрутизатор не создан"));
+                    } else {
+                        for (SmartParallelRouter.ServiceCheckResult r : active.runFullServiceDiagnostics()) {
+                            results.add(new DiagnosticLine(r.ok, r.serviceName,
+                                    r.viaServer + " • " + r.latencyMs + " мс"));
+                        }
+                    }
+                } catch (Throwable t) {
+                    results.add(new DiagnosticLine(false, "Smart-DNS diagnostics", t.getClass().getSimpleName()
+                            + (t.getMessage() != null ? ": " + t.getMessage() : "")));
+                }
+            }
+            final String finalModeNote = modeNote;
+
+            StringBuilder report = new StringBuilder("СПЕКТР ДИАГНОСТИКА\n");
+            report.append(new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date()))
+                    .append(" • ").append(finalModeNote).append('\n');
+            for (DiagnosticLine r : results) {
+                report.append(r.ok ? "OK  " : "FAIL  ")
+                        .append(r.service).append(" — ").append(r.detail).append('\n');
+            }
+            final String reportText = report.toString();
+
             mainHandler.post(() -> {
                 runningDiag = false;
-                if (diagBtn != null) {
-                    diagBtn.setText("⚡ Повторить тест всех сервисов");
-                }
+                if (diagBtn != null) diagBtn.setText("⚡ Повторить живую проверку сервисов");
                 if (diagResultsBox == null || activeTab != 0) return;
                 diagResultsBox.removeAllViews();
-                for (SmartParallelRouter.ServiceCheckResult r : results) {
+
+                TextView note = new TextView(ctx);
+                note.setText(finalModeNote);
+                note.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+                note.setTextSize(11.5f);
+                note.setPadding(UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 4));
+                diagResultsBox.addView(note);
+
+                for (DiagnosticLine r : results) {
                     LinearLayout row = new LinearLayout(ctx);
                     row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setGravity(Gravity.CENTER_VERTICAL);
@@ -317,21 +393,39 @@ public final class ControlCenterDialog extends Dialog implements VpnStateBus.Lis
                     rlp.topMargin = UiTheme.dp(ctx, 6);
 
                     TextView left = new TextView(ctx);
-                    left.setText((r.ok ? "✓ " : "✕ ") + r.serviceName);
+                    left.setText((r.ok ? "✓ " : "✕ ") + r.service);
                     left.setTextColor(r.ok ? UiTheme.COLOR_MINT_GLOW : 0xFFF87171);
                     left.setTextSize(12.5f);
                     left.setTypeface(Typeface.DEFAULT_BOLD);
                     row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                     TextView right = new TextView(ctx);
-                    right.setText(r.viaServer + " • " + r.latencyMs + " мс");
+                    right.setText(r.detail);
                     right.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-                    right.setTextSize(11f);
+                    right.setTextSize(10.5f);
                     right.setTypeface(Typeface.MONOSPACE);
+                    right.setMaxWidth(UiTheme.dp(ctx, 190));
+                    right.setMaxLines(2);
+                    right.setEllipsize(TextUtils.TruncateAt.END);
                     row.addView(right);
-
                     diagResultsBox.addView(row, rlp);
                 }
+
+                TextView copy = new TextView(ctx);
+                copy.setText("Копировать диагностику");
+                copy.setTextColor(UiTheme.COLOR_INDIGO);
+                copy.setTextSize(12f);
+                copy.setTypeface(Typeface.DEFAULT_BOLD);
+                copy.setGravity(Gravity.CENTER);
+                copy.setPadding(0, UiTheme.dp(ctx, 12), 0, UiTheme.dp(ctx, 4));
+                copy.setOnClickListener(v -> {
+                    ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("Spektr diagnostics", reportText));
+                        Toast.makeText(ctx, "Отчёт скопирован — вставь его в чат", Toast.LENGTH_SHORT).show();
+                    }
+                });
+                diagResultsBox.addView(copy);
             });
         }, "spektr-ui-diag").start();
     }

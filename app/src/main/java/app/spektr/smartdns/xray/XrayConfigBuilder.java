@@ -49,12 +49,15 @@ public final class XrayConfigBuilder {
             "149.154.172.0/22"    // DC 5 alt
     };
 
-    /** Domains that must NEVER go direct in Russia. */
+    /** Domains that must NEVER go direct in Russia. Keep shared Google APIs narrow. */
     public static final String[] ALWAYS_PROXY_DOMAINS = {
-            "google.com", "googlevideo.com", "youtube.com", "ytimg.com",
-            "ggpht.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+            "googlevideo.com", "youtube.com", "ytimg.com", "ggpht.com",
             "gvt1.com", "gvt2.com", "youtu.be", "youtube-nocookie.com",
+            "youtubei.googleapis.com", "youtube.googleapis.com",
+            "youtubeembeddedplayer.googleapis.com",
             "gemini.google.com", "bard.google.com", "aistudio.google.com",
+            "generativelanguage.googleapis.com", "aiplatform.googleapis.com",
+            "assistant.google.com", "assistant.googleapis.com", "gemini.gstatic.com",
             "telegram.org", "t.me", "telegram.me", "telegra.ph", "telesco.pe",
             "tdesktop.com", "telegram-cdn.org",
             "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
@@ -65,6 +68,25 @@ public final class XrayConfigBuilder {
             "netflix.com", "nflxvideo.net", "spotify.com", "scdn.co",
             "github.com", "githubusercontent.com", "reddit.com",
             "wikipedia.org", "medium.com", "notion.so"
+    };
+
+    /** Explicit app/backend hosts only: do not capture shared Google services. */
+    private static final String[] GEMINI_DOMAINS = {
+            "gemini.google.com", "bard.google.com", "aistudio.google.com",
+            "generativelanguage.googleapis.com", "aiplatform.googleapis.com",
+            "alkali.generativelanguage.googleapis.com", "appsgenaiserver-pa.clients6.google.com",
+            "assistant.google.com", "assistant.googleapis.com", "gemini.gstatic.com",
+            "opa-pa.clients6.google.com", "opa-pa.googleapis.com",
+            "robinfrontend-pa.googleapis.com", "waa-pa.clients6.google.com",
+            "proactivebackend-pa.googleapis.com", "api.deepmind.com", "deepmind.google"
+    };
+
+    private static final String[] YOUTUBE_DOMAINS = {
+            "googlevideo.com", "youtube.com", "youtubei.googleapis.com",
+            "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com",
+            "youtube-nocookie.com", "youtu.be", "ytimg.com", "yt3.ggpht.com",
+            "yt3.googleusercontent.com", "gvt1.com", "gvt2.com",
+            "youtube.l.google.com", "wide-youtube.l.google.com", "youtube-ui.l.google.com"
     };
 
     public static final class Options {
@@ -489,13 +511,37 @@ public final class XrayConfigBuilder {
                 .put("domains", ruDomains)
                 .put("skipFallback", true));
 
-        // Everything else: DoH through the tunnel (works under TSPU).
+        // Russian-device hypothesis to verify: the user reports CommonNet Work
+        // as reliable for AI, while Xray Super-mode currently hardcodes public
+        // resolvers. Use CommonNet DoH only for explicit Gemini endpoints; do
+        // not capture shared googleapis.com / gstatic.com / googleusercontent.com
+        // suffixes, because that can accidentally alter YouTube app/CDN DNS.
+        // This is a resolver experiment, not evidence that the phone is fixed.
+        // The static bootstrap prevents a DNS loop for the DoH endpoint itself.
+        servers.put(new JSONObject()
+                .put("address", "https://dns.commonnet.work/dns-query")
+                .put("domains", domainRules(GEMINI_DOMAINS)));
+
+        // Default encrypted resolvers for the rest of the Internet. These stay
+        // as fallbacks after the AI-specific CommonNet answer.
         servers.put("https://1.1.1.1/dns-query");
         servers.put("https://8.8.8.8/dns-query");
 
+        JSONObject hosts = new JSONObject()
+                .put("dns.commonnet.work", new JSONArray().put("80.85.156.84"));
         return new JSONObject()
+                .put("hosts", hosts)
                 .put("queryStrategy", "UseIPv4")
                 .put("servers", servers);
+    }
+
+    private static JSONArray domainRules(String[] domains) {
+        JSONArray out = new JSONArray();
+        if (domains == null) return out;
+        for (String domain : domains) {
+            if (domain != null && !domain.isEmpty()) out.put("domain:" + domain);
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------------
@@ -622,27 +668,12 @@ public final class XrayConfigBuilder {
 
         // --- 8. YouTube and Gemini/Google are deliberately separate. Xray's
         // global gstatic probe is not evidence that either service works.
-        JSONArray youtubeDomains = new JSONArray()
-                .put("domain:googlevideo.com")
-                .put("domain:youtube.com")
-                .put("domain:youtu.be")
-                .put("domain:youtube-nocookie.com")
-                .put("domain:ytimg.com")
-                .put("domain:ggpht.com")
-                .put("domain:gvt1.com")
-                .put("domain:gvt2.com");
+        JSONArray youtubeDomains = domainRules(YOUTUBE_DOMAINS);
         rules.put(serviceRouteRule(nodes, opt.youtubeNodes, "youtube", secondaryTag, balancers)
                 .put("network", "tcp,udp")
                 .put("domain", youtubeDomains));
 
-        JSONArray geminiDomains = new JSONArray()
-                .put("domain:google.com")
-                .put("domain:googleapis.com")
-                .put("domain:gstatic.com")
-                .put("domain:googleusercontent.com")
-                .put("domain:gemini.google.com")
-                .put("domain:bard.google.com")
-                .put("domain:aistudio.google.com");
+        JSONArray geminiDomains = domainRules(GEMINI_DOMAINS);
         rules.put(serviceRouteRule(nodes, opt.geminiNodes, "gemini", secondaryTag, balancers)
                 .put("network", "tcp,udp")
                 .put("domain", geminiDomains));
@@ -812,21 +843,45 @@ public final class XrayConfigBuilder {
         return tags;
     }
 
-    /** Collects all declared outbound tags ("tag" keys inside outbounds). */
+    /** Collects all declared outbound tags ("tag" keys inside the outbounds array). */
     public static List<String> collectDeclaredOutboundTags(String configJson) {
         List<String> tags = new ArrayList<>();
         if (configJson == null) return tags;
         int idx = configJson.indexOf("\"outbounds\"");
         if (idx < 0) return tags;
-        String tail = configJson.substring(idx);
+        int start = configJson.indexOf('[', idx);
+        if (start < 0) return tags;
+        int end = matchingArrayEnd(configJson, start);
+        if (end < 0) return tags;
+        String outbounds = configJson.substring(start + 1, end);
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\{\"tag\"\\s*:\\s*\"([^\"]+)\"")
-                .matcher(tail);
+                .compile("\"tag\"\\s*:\\s*\"([^\"]+)\"")
+                .matcher(outbounds);
         while (m.find()) {
             String t = m.group(1);
             if (!tags.contains(t)) tags.add(t);
         }
         return tags;
+    }
+
+    /** Finds a JSON array's matching closing bracket while ignoring quoted text. */
+    private static int matchingArrayEnd(String json, int start) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            else if (c == '[') depth++;
+            else if (c == ']' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     /** Collects balancer tags declared in routing. */
